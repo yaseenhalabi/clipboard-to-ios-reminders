@@ -20,4 +20,5 @@ clean:
 	rm -rf $(APP_BUNDLE)
 
 install: bundle
+	rm -rf /Applications/$(APP_BUNDLE)
 	cp -r $(APP_BUNDLE) /Applications/

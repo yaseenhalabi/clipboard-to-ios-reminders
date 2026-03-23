@@ -20,5 +20,7 @@
     <true/>
     <key>NSRemindersUsageDescription</key>
     <string>Add to Reminders needs access to create reminders from your clipboard content.</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
 </dict>
 </plist>
