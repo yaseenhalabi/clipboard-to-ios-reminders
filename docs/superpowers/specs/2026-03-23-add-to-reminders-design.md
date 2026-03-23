@@ -4,24 +4,27 @@
 
 A native macOS menu bar app (Swift/AppKit) that reads the clipboard (image or text), sends it to Gemini 2.0 Flash for parsing, and creates an Apple Reminder with the extracted title, date/time, and optional list assignment. Runs silently in the background with no dock icon.
 
+**Minimum deployment target:** macOS 13 Ventura (required for `SMAppService` Login Items API).
+
 ## App Lifecycle & Menu Bar
 
 - **LSUIElement app** — no dock icon, no main window
 - `NSStatusItem` in the menu bar with an SF Symbol icon (e.g., bell or checklist)
 - Dropdown menu contains:
   - Status text (e.g., "Ready" or "Last added: Buy groceries")
+  - "Launch at Login" toggle (uses `SMAppService` on macOS 13+)
   - "Quit"
-- Launches at login via Login Items (toggleable from menu)
 
 ## Global Hotkey & Clipboard Reading
 
 - **Cmd+Shift+7** registered via `CGEvent` tap
-- Requires Accessibility permission (prompted on first launch)
+- Requires Accessibility permission (prompted on first launch). If permission is later revoked, check `AXIsProcessTrusted()` on each trigger attempt and show a menu bar warning + notification if untrusted.
+- **Re-entrancy guard:** ignore hotkey presses while a request is already in-flight (prevents duplicate reminders from rapid presses)
 - On trigger, reads `NSPasteboard.general`:
   1. Check for image types first (`tiff`, `png`, `jpeg`) — extract as `NSImage`
   2. If no image, check for `string` type
   3. If clipboard is empty or has neither, post notification: "Nothing to process — copy an image or text first"
-- Images are converted to JPEG data before sending to the API (smaller payload)
+- Images are converted to JPEG data (max 1920px on longest edge, ~0.8 compression quality) before sending to the API. This keeps payloads well under Gemini's 20 MB inline limit.
 
 ## Gemini API Call
 
@@ -30,6 +33,7 @@ A native macOS menu bar app (Swift/AppKit) that reads the clipboard (image or te
 - API key passed as query parameter (`?key=...`), read from config file at launch
 - **Image input:** base64-encoded JPEG sent as inline `image/jpeg` part alongside a text prompt
 - **Text input:** sent as text-only prompt
+- Set `responseMimeType: "application/json"` in the generation config to force structured JSON output
 
 ### Prompt Design
 
@@ -50,9 +54,11 @@ Fields:
 - `dueDate` (optional) — ISO 8601 string, or `null` if no date/time can be determined
 - `list` (optional) — name of a specific Reminders list if explicitly mentioned, otherwise `null`
 
-The prompt includes the current date/time so Gemini can resolve relative references ("tomorrow", "next Thursday").
+The prompt includes the current date/time and the user's local timezone (from `TimeZone.current`) so Gemini can resolve relative references ("tomorrow", "next Thursday"). All returned datetimes are treated as local time (no timezone offset in the ISO string).
 
-If the API call fails (network error, bad key, rate limit), a macOS notification shows the error.
+**Error handling:**
+- Network error, bad key, rate limit → notification with the error
+- 200 OK but JSON is unparseable or missing `title` → notification: "Couldn't parse content — try again"
 
 ## Creating the Reminder via EventKit
 
@@ -71,15 +77,16 @@ If the API call fails (network error, bad key, rate limit), a macOS notification
 
 ## Config File & First Launch
 
-- Config file at `~/.add-to-reminders.conf`:
+- Config file at `~/.add-to-reminders.conf`, one key per line, `KEY=value` format (no quoting, no comments):
   ```
   GEMINI_API_KEY=your-key-here
   ```
 - On launch, reads the config file. If missing or key absent, posts notification: "Add your Gemini API key to ~/.add-to-reminders.conf" and menu bar icon shows warning state
 - No settings window — config file only
-- First launch triggers two system permission prompts:
+- First launch triggers three system permission prompts:
   1. **Accessibility** (for global hotkey via CGEvent tap)
   2. **Reminders** (for EventKit access)
+  3. **Notifications** (for `UNUserNotificationCenter` — request authorization on first launch)
 
 ## Project Structure
 
@@ -93,7 +100,7 @@ add-to-reminders/
 │   ├── ReminderManager.swift       # EventKit: create reminders, list lookup
 │   ├── NotificationManager.swift   # UNUserNotificationCenter helpers
 │   ├── ConfigManager.swift         # Read ~/.add-to-reminders.conf
-│   ├── main.swift                  # NSApplication setup (no storyboard)
+│   ├── main.swift                  # Manual NSApplication.shared.run() setup (no storyboard, no @main)
 │   └── Info.plist                  # LSUIElement, bundle ID, etc.
 ├── AddToReminders.xcodeproj/
 └── README.md
