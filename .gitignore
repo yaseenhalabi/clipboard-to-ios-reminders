@@ -1,0 +1,7 @@
+.DS_Store
+.build/
+AddToReminders.app/
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+.swiftpm/

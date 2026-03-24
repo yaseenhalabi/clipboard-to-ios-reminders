@@ -26,28 +26,14 @@ enum GeminiError: Error, LocalizedError {
 
 class GeminiService {
     private let apiKey: String
-    private let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+    private let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-preview:generateContent"
 
     init(apiKey: String) {
         self.apiKey = apiKey
     }
 
-    /// Parse the JSON string returned by Gemini into a ParsedReminder.
-    static func parseReminderJSON(_ jsonString: String) throws -> ParsedReminder {
-        guard let data = jsonString.data(using: .utf8) else {
-            throw GeminiError.parseError("Couldn't parse content — try again")
-        }
-
-        let json: [String: Any]
-        do {
-            guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw GeminiError.parseError("Couldn't parse content — try again")
-            }
-            json = parsed
-        } catch {
-            throw GeminiError.parseError("Couldn't parse content — try again")
-        }
-
+    /// Parse a single JSON object into a ParsedReminder.
+    private static func parseOneReminder(_ json: [String: Any]) throws -> ParsedReminder {
         guard let title = json["title"] as? String, !title.isEmpty else {
             throw GeminiError.parseError("Couldn't parse content — try again")
         }
@@ -66,23 +52,59 @@ class GeminiService {
         return ParsedReminder(title: title, notes: notes, dueDate: dueDate, list: list)
     }
 
+    /// Parse the JSON string returned by Gemini into an array of ParsedReminders.
+    static func parseRemindersJSON(_ jsonString: String) throws -> [ParsedReminder] {
+        guard let data = jsonString.data(using: .utf8) else {
+            throw GeminiError.parseError("Couldn't parse content — try again")
+        }
+
+        let parsed: Any
+        do {
+            parsed = try JSONSerialization.jsonObject(with: data)
+        } catch {
+            throw GeminiError.parseError("Couldn't parse content — try again")
+        }
+
+        // Handle bare array, wrapper object with an array value, or single object
+        if let array = parsed as? [[String: Any]] {
+            guard !array.isEmpty else {
+                throw GeminiError.parseError("Couldn't parse content — try again")
+            }
+            return try array.map { try parseOneReminder($0) }
+        } else if let wrapper = parsed as? [String: Any] {
+            // Gemini sometimes wraps the array in an object like {"reminders": [...]}
+            // Look for the first value that is an array of dictionaries
+            for value in wrapper.values {
+                if let array = value as? [[String: Any]], !array.isEmpty {
+                    return try array.map { try parseOneReminder($0) }
+                }
+            }
+            // Otherwise treat it as a single reminder object
+            return [try parseOneReminder(wrapper)]
+        } else {
+            throw GeminiError.parseError("Couldn't parse content — try again")
+        }
+    }
+
     /// Send clipboard content to Gemini and get a parsed reminder back.
-    func parseClipboardContent(_ content: ClipboardContent, completion: @escaping (Result<ParsedReminder, Error>) -> Void) {
+    func parseClipboardContent(_ content: ClipboardContent, completion: @escaping (Result<[ParsedReminder], Error>) -> Void) {
         let now = DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .short)
         let tz = TimeZone.current.identifier
 
         let systemPrompt = """
-        You are a reminder extraction assistant. Analyze the provided content and extract reminder information.
-        Return a JSON object with these fields:
+        You are a reminder extraction assistant. Analyze the provided content and extract ALL reminders.
+        Return a JSON array of objects. Each object has these fields:
         - "title": (required) a short summary for the reminder
         - "notes": (optional, null if none) any extra detail
         - "dueDate": (optional, null if none) ISO 8601 datetime as "YYYY-MM-DDTHH:MM:SS" with NO timezone offset
         - "list": (optional, null if none) a specific Reminders list name ONLY if the user explicitly mentions one
 
+        If there is only one reminder, still return it inside an array.
+
         Current date/time: \(now)
         User's timezone: \(tz)
 
-        Return ONLY the JSON object, no other text.
+        Return ONLY the JSON array, no other text.
         """
 
         var parts: [[String: Any]] = [
@@ -139,7 +161,13 @@ class GeminiService {
             }
 
             // Parse the Gemini API response envelope
+            let rawResponse = String(data: data, encoding: .utf8) ?? "<non-utf8>"
             do {
+                // Write debug output to /tmp for diagnosis
+                let debugLog = "/tmp/add-to-reminders-debug.log"
+                let timestamp = ISO8601DateFormatter().string(from: Date())
+                var debugText = "[\(timestamp)] Raw API response:\n\(rawResponse)\n\n"
+
                 guard let responseJSON = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let candidates = responseJSON["candidates"] as? [[String: Any]],
                       let firstCandidate = candidates.first,
@@ -155,13 +183,22 @@ class GeminiService {
                         return
                     }
 
+                    debugText += "FAILED: envelope parsing failed\n"
+                    try? debugText.write(toFile: debugLog, atomically: true, encoding: .utf8)
                     completion(.failure(GeminiError.parseError("Couldn't parse content — try again")))
                     return
                 }
 
-                let reminder = try GeminiService.parseReminderJSON(textPart)
-                completion(.success(reminder))
+                debugText += "Gemini text content:\n\(textPart)\n\n"
+                let reminders = try GeminiService.parseRemindersJSON(textPart)
+                debugText += "Parsed \(reminders.count) reminder(s)\n"
+                try? debugText.write(toFile: debugLog, atomically: true, encoding: .utf8)
+                completion(.success(reminders))
             } catch {
+                let debugLog = "/tmp/add-to-reminders-debug.log"
+                let timestamp = ISO8601DateFormatter().string(from: Date())
+                let debugText = "[\(timestamp)] Parse error: \(error.localizedDescription)\nRaw response:\n\(rawResponse)\n"
+                try? debugText.write(toFile: debugLog, atomically: true, encoding: .utf8)
                 completion(.failure(error))
             }
         }.resume()

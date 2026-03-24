@@ -96,7 +96,9 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Hotkey Handler
 
     private func handleHotkey() {
+        NSLog("[AppDelegate] handleHotkey called")
         guard let service = geminiService else {
+            NSLog("[AppDelegate] No geminiService — missing API key")
             NotificationManager.shared.postNotification(
                 title: "Add to Reminders",
                 body: "No API key configured. Add it to ~/.add-to-reminders.conf"
@@ -104,9 +106,13 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        guard !hotkeyManager.isProcessing else { return }
+        guard !hotkeyManager.isProcessing else {
+            NSLog("[AppDelegate] Skipped — still processing previous request")
+            return
+        }
 
         guard let content = ClipboardReader.read() else {
+            NSLog("[AppDelegate] Clipboard empty")
             NotificationManager.shared.postNotification(
                 title: "Add to Reminders",
                 body: "Nothing to process — copy an image or text first"
@@ -121,8 +127,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 self?.hotkeyManager.isProcessing = false
                 switch result {
-                case .success(let parsed):
-                    self?.createReminder(from: parsed)
+                case .success(let reminders):
+                    self?.createReminders(from: reminders)
                 case .failure(let error):
                     self?.updateStatus("Error")
                     NotificationManager.shared.postNotification(
@@ -134,19 +140,33 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func createReminder(from parsed: ParsedReminder) {
-        do {
-            let message = try reminderManager.createReminder(from: parsed)
-            updateStatus("Last: \(parsed.title)")
-            NotificationManager.shared.postNotification(
-                title: "Add to Reminders",
-                body: message
-            )
-        } catch {
+    private func createReminders(from reminders: [ParsedReminder]) {
+        var created: [String] = []
+        var errors: [String] = []
+
+        for parsed in reminders {
+            do {
+                _ = try reminderManager.createReminder(from: parsed)
+                created.append(parsed.title)
+            } catch {
+                errors.append("\(parsed.title): \(error.localizedDescription)")
+            }
+        }
+
+        if !created.isEmpty {
+            let title = created.count == 1
+                ? "Added 1 reminder"
+                : "Added \(created.count) reminders"
+            let body = created.joined(separator: "\n")
+            updateStatus("Last: \(created.count) reminder\(created.count == 1 ? "" : "s")")
+            NotificationManager.shared.postNotification(title: title, body: body)
+        }
+
+        if !errors.isEmpty {
             updateStatus("Error")
             NotificationManager.shared.postNotification(
-                title: "Add to Reminders — Error",
-                body: "Failed to create reminder: \(error.localizedDescription)"
+                title: "Add to Reminders — \(errors.count) failed",
+                body: errors.joined(separator: "\n")
             )
         }
     }

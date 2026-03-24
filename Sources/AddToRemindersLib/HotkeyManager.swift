@@ -16,7 +16,9 @@ public class HotkeyManager {
     /// Returns false if the event tap couldn't be created (no Accessibility permission).
     @discardableResult
     public func start() -> Bool {
-        guard AXIsProcessTrusted() else {
+        let trusted = AXIsProcessTrusted()
+        NSLog("[HotkeyManager] AXIsProcessTrusted = \(trusted)")
+        guard trusted else {
             promptForAccessibility()
             return false
         }
@@ -43,6 +45,7 @@ public class HotkeyManager {
         runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        NSLog("[HotkeyManager] Event tap created and enabled successfully")
 
         // Periodically check if the tap was disabled (e.g., Accessibility permission revoked)
         tapCheckTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
@@ -86,6 +89,11 @@ public class HotkeyManager {
         let modifierMask: CGEventFlags = [.maskCommand, .maskShift, .maskControl, .maskAlternate]
         let requiredModifiers: CGEventFlags = [.maskCommand, .maskShift]
         let activeModifiers = flags.intersection(modifierMask)
+
+        // Debug: log key events with Cmd+Shift held
+        if activeModifiers == requiredModifiers {
+            NSLog("[HotkeyManager] Cmd+Shift + keyCode=\(keyCode) (expecting 26 for '7')")
+        }
 
         if keyCode == 26 && activeModifiers == requiredModifiers {
             if !isProcessing {
